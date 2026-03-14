@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta http-equiv="X-UA-Compatible" content="IE=edge">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Plinko - HopperRGS</title>
+    <link rel="shortcut icon" href="#">
+
+    <link rel="stylesheet" href="css/game.css">
+    <style>
+        html,body {
+            margin: 0;
+            padding: 0;
+            height: 100%;
+        }
+
+        .game-container {
+            width: 100%;
+            height: 100%;
+            position: relative;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .gdk-loading-overlay {
+            position: fixed;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background: rgba(0,0,0,0.85);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: 9999;
+            color: #fff;
+            font-family: Arial, sans-serif;
+            font-size: 18px;
+        }
+        .gdk-loading-overlay.hidden { display: none; }
+        .gdk-error-overlay {
+            position: fixed;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background: rgba(0,0,0,0.9);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            z-index: 9999;
+            color: #ff4444;
+            font-family: Arial, sans-serif;
+            font-size: 16px;
+            text-align: center;
+            padding: 20px;
+        }
+        .gdk-error-overlay.hidden { display: none; }
+        .gdk-error-overlay button {
+            margin-top: 16px;
+            padding: 10px 24px;
+            background: #03A007;
+            color: #fff;
+            border: none;
+            border-radius: 6px;
+            font-size: 14px;
+            cursor: pointer;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Loading overlay shown during GDK authentication -->
+    <div id="gdk-loading" class="gdk-loading-overlay">
+        Connecting to server...
+    </div>
+
+    <!-- Error overlay shown on GDK failure -->
+    <div id="gdk-error" class="gdk-error-overlay hidden">
+        <div id="gdk-error-msg">Connection failed</div>
+        <button onclick="location.reload()">Retry</button>
+    </div>
+
+    <div class="game-container">
+        <div id="game"></div>
+    </div>
+
+    <!-- GDK Client (shared library) -->
+    <script src="./shared/gdk-client.js"></script>
+
+    <!-- Components -->
+    <script src="js/vendor/matter.min.js"></script>
+    <script src="js/vendor/matter-attractors.js"></script>
+    <script src="js/components/gHelper.js"></script>
+    <script src="js/components/gIcon.js"></script>
+    <script src="js/components/gUI.js"></script>
+
+    <!-- Game -->
+    <script src="js/components/game.js"></script>
+    <script>
+
+        /**
+         * HopperRGS GDK Bootstrap for Plinko
+         *
+         * Authenticates with the RGS, initializes the game session,
+         * then starts the Plinko game with server-provided balance and config.
+         */
+        (async function gdkBootstrap() {
+            var loadingEl = document.getElementById('gdk-loading');
+            var errorEl = document.getElementById('gdk-error');
+            var errorMsgEl = document.getElementById('gdk-error-msg');
+
+            // Parse config from URL query parameters
+            var params = new URLSearchParams(window.location.search);
+            var rgsUrl = params.get('rgsUrl') || 'http://localhost:5001';
+            var operatorToken = params.get('operatorToken') || 'test-operator';
+            var playerId = params.get('playerId') || 'test-player-1';
+            var currency = params.get('currency') || 'EUR';
+            var clientToken = params.get('ClientToken') || params.get('clientToken') || '';
+            var playerTokenId = params.get('PlayerTokenId') || params.get('playerTokenId') || '';
+
+            try {
+                // Create GDK client
+                var gdkClient = new GDKClient(rgsUrl, 'plinko-classic');
+
+                // Authenticate or use existing tokens
+                if (clientToken) {
+                    gdkClient.setTokens(clientToken, playerTokenId);
+                } else {
+                    await gdkClient.authenticate({
+                        operatorToken: operatorToken,
+                        playerId: playerId,
+                        currency: currency
+                    });
+                }
+
+                // Initialize game session (LoadGame)
+                var initResult = await gdkClient.init({
+                    platform: /Mobi|Android/i.test(navigator.userAgent) ? 'Mobile' : 'Desktop',
+                    currency: currency
+                });
+
+                // Store GDK client globally for game access
+                window.gdkClient = gdkClient;
+
+                // Map currency symbol
+                var currencySymbols = {
+                    'EUR': '\u20AC', 'USD': '$', 'GBP': '\u00A3', 'SEK': 'kr',
+                    'DKK': 'kr', 'NOK': 'kr', 'ILS': '\u20AA', 'BRL': 'R$'
+                };
+                var currSymbol = currencySymbols[initResult.currency] || initResult.currency + ' ';
+
+                // Determine bet limits from server or use defaults
+                var minBet = 0.1;
+                var maxBet = 50;
+                if (initResult.betLimits) {
+                    minBet = initResult.betLimits.MinBet || initResult.betLimits.minBet || 0.1;
+                    maxBet = initResult.betLimits.MaxBet || initResult.betLimits.maxBet || 50;
+                }
+                if (initResult.stakes && initResult.stakes.length > 0) {
+                    minBet = Math.min.apply(null, initResult.stakes);
+                    maxBet = Math.max.apply(null, initResult.stakes);
+                }
+
+                // Hide loading
+                loadingEl.classList.add('hidden');
+
+                // Initialize game with GDK config
+                game.Init('#game', {
+                    currency: initResult.currency,
+                    currencySymbol: currSymbol,
+                    minBet: minBet,
+                    maxBet: maxBet,
+                    validate: false,         // Disable legacy validation; GDK handles it
+                    canDebt: false,          // Server enforces balance
+                    serverSeed: '',          // Server controls outcomes
+                    gdkEnabled: true         // Flag for GDK integration
+                });
+
+                // Override player balance with server balance
+                game.player.balance = initResult.balance;
+
+                // Set up GDK balance update callback
+                gdkClient.onBalanceUpdate = function(balanceData) {
+                    game.player.balance = balanceData.balance;
+                    if (gUI.balance) {
+                        gUI.balance.innerText = currSymbol + balanceData.balance.toFixed(2);
+                    }
+                };
+
+                console.log('[GDK] Plinko initialized. Balance:', initResult.balance,
+                    initResult.currency, '| Round:', initResult.roundId);
+
+            } catch (err) {
+                console.error('[GDK] Bootstrap failed:', err);
+                loadingEl.classList.add('hidden');
+                errorMsgEl.textContent = 'Failed to connect: ' + (err.message || 'Unknown error');
+                errorEl.classList.remove('hidden');
+            }
+        })();
+
+    </script>
+
+</body>
+</html>
